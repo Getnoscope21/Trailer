@@ -77,6 +77,10 @@ and falls back to Start Menu shortcuts. It finds each app's folder from
 `InstallLocation`, `DisplayIcon` or `UninstallString`, and checks every few
 seconds for new entries.
 
+## License
+
+[MIT](LICENSE). You're free to use, copy and modify it.
+
 ## Known limitations
 
 - Apps that don't register with Windows (portable apps, some games) aren't
