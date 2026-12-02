@@ -7,54 +7,81 @@ param(
 # Registers the right-click entry on .exe / .msi files and starts the tray app.
 # Asks whether to start with Windows (you can change it later from the tray menu).
 # Per-user only (no admin needed). Use -Uninstall to remove everything.
+# Exits with a non-zero code if something fails.
 
-$script = Join-Path $PSScriptRoot 'InstallLocator.ps1'
-$startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Install Locator.lnk'
-$verbs = 'HKCU:\Software\Classes\exefile\shell\FindInstall',
-         'HKCU:\Software\Classes\Msi.Package\shell\FindInstall'
+$ErrorActionPreference = 'Stop'
 
-if ($Uninstall) {
-    Remove-Item $startup -ErrorAction SilentlyContinue
-    foreach ($v in $verbs) { Remove-Item $v -Recurse -ErrorAction SilentlyContinue }
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-        Where-Object { $_.CommandLine -like '*InstallLocator.ps1*' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    Write-Host 'Install Locator removed.'
-    return
+try {
+    $script = Join-Path $PSScriptRoot 'InstallLocator.ps1'
+    $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Install Locator.lnk'
+    $verbName = 'TrailerFindInstall'
+    $verbs = "HKCU:\Software\Classes\exefile\shell\$verbName",
+             "HKCU:\Software\Classes\Msi.Package\shell\$verbName"
+    # Older versions used a generic name. Remove those only if they are ours.
+    $legacy = 'HKCU:\Software\Classes\exefile\shell\FindInstall',
+              'HKCU:\Software\Classes\Msi.Package\shell\FindInstall'
+
+    function Remove-LegacyVerbs {
+        foreach ($k in $legacy) {
+            if (-not (Test-Path "$k\command")) { continue }
+            $cmd = (Get-ItemProperty "$k\command").'(default)'
+            if ($cmd -and $cmd.IndexOf('InstallLocator.ps1', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                Remove-Item $k -Recurse -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    if ($Uninstall) {
+        Remove-Item $startup -ErrorAction SilentlyContinue
+        foreach ($v in $verbs) { Remove-Item $v -Recurse -ErrorAction SilentlyContinue }
+        Remove-LegacyVerbs
+        # Stop only the tray app that runs THIS copy of the script.
+        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and
+                           $_.CommandLine.IndexOf($script, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Write-Host 'Install Locator removed.'
+        return
+    }
+
+    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $base = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+
+    # Autostart: explicit switch wins, otherwise ask (default yes).
+    $wantAuto = $true
+    if ($NoAutoStart) { $wantAuto = $false }
+    elseif (-not $AutoStart) {
+        try {
+            $answer = Read-Host 'Start Install Locator automatically when Windows starts? [Y/n]'
+            if ($answer -match '^\s*n') { $wantAuto = $false }
+        } catch { }
+    }
+
+    if ($wantAuto) {
+        $sh = New-Object -ComObject WScript.Shell
+        $lnk = $sh.CreateShortcut($startup)
+        $lnk.TargetPath = $ps
+        $lnk.Arguments = "$base -Mode Tray"
+        $lnk.WindowStyle = 7
+        $lnk.Save()
+    } else {
+        Remove-Item $startup -ErrorAction SilentlyContinue
+    }
+
+    Remove-LegacyVerbs
+    foreach ($v in $verbs) {
+        New-Item $v -Force | Out-Null
+        Set-ItemProperty $v -Name '(default)' -Value 'Find where this installs'
+        New-Item "$v\command" -Force | Out-Null
+        Set-ItemProperty "$v\command" -Name '(default)' -Value "`"$ps`" $base -Mode Find -Arg `"%1`""
+    }
+
+    Start-Process $ps -ArgumentList "$base -Mode Tray" -WindowStyle Hidden
+    $state = if ($wantAuto) { 'on' } else { 'off' }
+    Write-Host "Installed. Start with Windows is $state (toggle it from the tray icon's right-click menu)."
+    Write-Host 'Right-click any .exe/.msi for "Find where this installs".'
 }
-
-$ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-$base = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
-
-# Autostart: explicit switch wins, otherwise ask (default yes).
-$wantAuto = $true
-if ($NoAutoStart) { $wantAuto = $false }
-elseif (-not $AutoStart) {
-    try {
-        $answer = Read-Host 'Start Install Locator automatically when Windows starts? [Y/n]'
-        if ($answer -match '^\s*n') { $wantAuto = $false }
-    } catch { }
+catch {
+    Write-Error "Install Locator setup failed: $($_.Exception.Message)"
+    exit 1
 }
-
-if ($wantAuto) {
-    $sh = New-Object -ComObject WScript.Shell
-    $lnk = $sh.CreateShortcut($startup)
-    $lnk.TargetPath = $ps
-    $lnk.Arguments = "$base -Mode Tray"
-    $lnk.WindowStyle = 7
-    $lnk.Save()
-} else {
-    Remove-Item $startup -ErrorAction SilentlyContinue
-}
-
-foreach ($v in $verbs) {
-    New-Item $v -Force | Out-Null
-    Set-ItemProperty $v -Name '(default)' -Value 'Find where this installs'
-    New-Item "$v\command" -Force | Out-Null
-    Set-ItemProperty "$v\command" -Name '(default)' -Value "`"$ps`" $base -Mode Find -Arg `"%1`""
-}
-
-Start-Process $ps -ArgumentList "$base -Mode Tray" -WindowStyle Hidden
-$state = if ($wantAuto) { 'on' } else { 'off' }
-Write-Host "Installed. Start with Windows is $state (toggle it from the tray icon's right-click menu)."
-Write-Host 'Right-click any .exe/.msi for "Find where this installs".'

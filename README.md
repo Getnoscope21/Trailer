@@ -39,6 +39,18 @@ the exe isn't code-signed. Choose "More info", then "Run anyway".
 
 To remove it: Settings > Apps > Trailer > Uninstall.
 
+For scripted installs there are no-dialog switches: `Trailer-Setup.exe /quiet`
+(add `/noautostart` to skip starting with Windows) and
+`Trailer-Setup.exe /uninstall /quiet`.
+
+### Safety
+
+Trailer only changes your own user account (no admin needed) and only removes
+what it created. It never writes into a `Recent Installs` folder that already
+holds your own files (it uses `Trailer Recent Installs` instead), only deletes
+shortcuts it made itself, and only stops its own tray process. It makes no
+network connections.
+
 ### Without the installer
 
 ```powershell

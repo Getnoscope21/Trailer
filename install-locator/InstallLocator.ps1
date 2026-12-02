@@ -34,8 +34,9 @@ function Resolve-Location($p) {
     return $null
 }
 
-function Get-InstalledApps {
-    $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+function Get-InstalledApps([switch]$Quick) {
+    # -Quick reads only the registry (cheap enough to run on a timer).
+    $keys ='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
             'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
     $apps = @{}
@@ -43,15 +44,17 @@ function Get-InstalledApps {
         if (-not $p.DisplayName) { continue }
         $apps[$p.DisplayName] = [pscustomobject]@{ Name = $p.DisplayName; Location = (Resolve-Location $p) }
     }
-    # Fallback: apps that only have a Start Menu shortcut
-    $shell = New-Object -ComObject WScript.Shell
-    $menus = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
-    foreach ($lnk in (Get-ChildItem $menus -Filter *.lnk -Recurse)) {
-        $name = $lnk.BaseName
-        if ($apps.ContainsKey($name)) { continue }
-        $t = $shell.CreateShortcut($lnk.FullName).TargetPath
-        $d = Get-ExistingDir $t
-        if ($d) { $apps[$name] = [pscustomobject]@{ Name = $name; Location = $d } }
+    if (-not $Quick) {
+        # Fallback: apps that only have a Start Menu shortcut
+        $shell = New-Object -ComObject WScript.Shell
+        $menus = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+        foreach ($lnk in (Get-ChildItem $menus -Filter *.lnk -Recurse)) {
+            $name = $lnk.BaseName
+            if ($apps.ContainsKey($name)) { continue }
+            $t = $shell.CreateShortcut($lnk.FullName).TargetPath
+            $d = Get-ExistingDir $t
+            if ($d) { $apps[$name] = [pscustomobject]@{ Name = $name; Location = $d } }
+        }
     }
     $apps.Values | Sort-Object Name
 }
@@ -69,10 +72,41 @@ function Get-SearchTermFromInstaller([string]$path) {
     ($term -replace '[-_.]+', ' ').Trim()
 }
 
-$RecentDir = Join-Path $env:USERPROFILE 'Recent Installs'
+$ShortcutPrefix = 'Install folder of '
+$MarkerName = '.trailer'
+
+# True if the folder is empty or holds nothing but shortcuts Trailer made.
+function Test-OurShortcutsOnly([string]$dir) {
+    $items = @(Get-ChildItem -LiteralPath $dir -Force)
+    if ($items.Count -eq 0) { return $true }
+    $sh = New-Object -ComObject WScript.Shell
+    foreach ($i in $items) {
+        if ($i.Name -eq $MarkerName) { continue }
+        if ($i.Extension -ne '.lnk' -or -not $sh.CreateShortcut($i.FullName).Description.StartsWith($ShortcutPrefix)) { return $false }
+    }
+    return $true
+}
+
+# Never write into a folder that belongs to someone else: if "Recent Installs"
+# already exists with other files in it, use "Trailer Recent Installs" instead.
+function Get-RecentDir {
+    $base = Join-Path $env:USERPROFILE 'Recent Installs'
+    $alt = Join-Path $env:USERPROFILE 'Trailer Recent Installs'
+    foreach ($d in $base, $alt) { if (Test-Path -LiteralPath (Join-Path $d $MarkerName)) { return $d } }
+    if (-not (Test-Path -LiteralPath $base)) { return $base }
+    if (Test-OurShortcutsOnly $base) { return $base }
+    return $alt
+}
+
+$RecentDir = Get-RecentDir
 
 function Initialize-RecentFolder {
     New-Item -ItemType Directory -Path $RecentDir -Force | Out-Null
+    $marker = Join-Path $RecentDir $MarkerName
+    if (-not (Test-Path -LiteralPath $marker)) {
+        New-Item -ItemType File -Path $marker -Force | Out-Null
+        (Get-Item -LiteralPath $marker -Force).Attributes = 'Hidden'
+    }
     Initialize-RecentLibrary
 }
 
@@ -126,11 +160,12 @@ function Add-RecentShortcut($app) {
     $sh = New-Object -ComObject WScript.Shell
     $lnk = $sh.CreateShortcut((Join-Path $RecentDir "$name.lnk"))
     $lnk.TargetPath = $app.Location
-    $lnk.Description = "Install folder of $($app.Name)"
+    $lnk.Description = "$ShortcutPrefix$($app.Name)"
     $lnk.Save()
-    # keep only the newest 25
-    Get-ChildItem $RecentDir -Filter *.lnk | Sort-Object LastWriteTime -Descending |
-        Select-Object -Skip 25 | Remove-Item -Force
+    # Keep only the newest 25 of OUR shortcuts; never touch anything else.
+    Get-ChildItem -LiteralPath $RecentDir -Filter *.lnk |
+        Where-Object { $sh.CreateShortcut($_.FullName).Description.StartsWith($ShortcutPrefix) } |
+        Sort-Object LastWriteTime -Descending | Select-Object -Skip 25 | Remove-Item -Force
 }
 
 if ($Mode -eq 'Setup') {
@@ -208,7 +243,7 @@ Initialize-RecentFolder
 $script:recent = New-Object System.Collections.ArrayList
 $script:lastLoc = $null
 $script:known = @{}
-foreach ($a in (Get-InstalledApps)) { $script:known[$a.Name] = $true }
+foreach ($a in (Get-InstalledApps -Quick)) { $script:known[$a.Name] = $true }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miSearch = $menu.Items.Add('Search installed apps...')
@@ -230,9 +265,9 @@ $miExit.Add_Click({ $notify.Visible = $false; [System.Windows.Forms.Application]
 $notify.Add_BalloonTipClicked({ Open-Location $script:lastLoc })
 
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 5000
+$timer.Interval = 10000
 $timer.Add_Tick({
-    foreach ($a in (Get-InstalledApps)) {
+    foreach ($a in (Get-InstalledApps -Quick)) {
         if ($script:known.ContainsKey($a.Name)) { continue }
         $script:known[$a.Name] = $true
         $script:lastLoc = $a.Location
