@@ -73,12 +73,51 @@ $RecentDir = Join-Path $env:USERPROFILE 'Recent Installs'
 
 function Initialize-RecentFolder {
     New-Item -ItemType Directory -Path $RecentDir -Force | Out-Null
-    # Pin to Quick Access (Explorer sidebar) once
-    $shell = New-Object -ComObject Shell.Application
-    $qa = $shell.Namespace('shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}')
-    $pinned = $false
-    foreach ($i in $qa.Items()) { if ($i.Path -eq $RecentDir) { $pinned = $true } }
-    if (-not $pinned) { $shell.Namespace($RecentDir).Self.InvokeVerb('pintohome') }
+    Initialize-RecentLibrary
+}
+
+function Initialize-RecentLibrary {
+    # A Windows Library shows in the Explorer sidebar under "Libraries".
+    $libDir = Join-Path $env:APPDATA 'Microsoft\Windows\Libraries'
+    $lib = Join-Path $libDir 'Recent Installs.library-ms'
+    if ((Test-Path -LiteralPath $lib) -or -not (Test-Path -LiteralPath $libDir)) { return }
+    $url = [Security.SecurityElement]::Escape($RecentDir)
+    $xml = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<libraryDescription xmlns="http://schemas.microsoft.com/windows/2009/library">
+  <name>Recent Installs</name>
+  <version>6</version>
+  <isLibraryPinned>true</isLibraryPinned>
+  <iconReference>imageres.dll,-1002</iconReference>
+  <templateInfo>
+    <folderType>{7d49d726-3c21-4f05-99aa-fdc2c9474656}</folderType>
+  </templateInfo>
+  <searchConnectorDescriptionList>
+    <searchConnectorDescription>
+      <isDefaultSaveLocation>true</isDefaultSaveLocation>
+      <isSupported>true</isSupported>
+      <simpleLocation>
+        <url>$url</url>
+      </simpleLocation>
+    </searchConnectorDescription>
+  </searchConnectorDescriptionList>
+</libraryDescription>
+"@
+    [IO.File]::WriteAllText($lib, $xml, (New-Object Text.UTF8Encoding $false))
+}
+
+$StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Install Locator.lnk'
+
+function Get-AutoStart { Test-Path -LiteralPath $StartupLink }
+
+function Set-AutoStart([bool]$on) {
+    if (-not $on) { Remove-Item -LiteralPath $StartupLink -Force; return }
+    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($StartupLink)
+    $lnk.TargetPath = $ps
+    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Mode Tray"
+    $lnk.WindowStyle = 7
+    $lnk.Save()
 }
 
 function Add-RecentShortcut($app) {
@@ -172,9 +211,16 @@ $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miSearch = $menu.Items.Add('Search installed apps...')
 $miRecent = New-Object System.Windows.Forms.ToolStripMenuItem('Recently installed')
 [void]$menu.Items.Add($miRecent)
+$miFolder = $menu.Items.Add('Open Recent Installs folder')
+$miAuto = New-Object System.Windows.Forms.ToolStripMenuItem('Start with Windows')
+$miAuto.Checked = Get-AutoStart
+[void]$menu.Items.Add($miAuto)
 $miExit = $menu.Items.Add('Exit')
 $notify.ContextMenuStrip = $menu
 
+$miFolder.Add_Click({ Open-Location $RecentDir })
+$miAuto.Add_Click({ Set-AutoStart (-not (Get-AutoStart)); $miAuto.Checked = Get-AutoStart })
+$menu.Add_Opening({ $miAuto.Checked = Get-AutoStart })
 $miSearch.Add_Click({ Show-SearchForm '' })
 $notify.Add_DoubleClick({ Show-SearchForm '' })
 $miExit.Add_Click({ $notify.Visible = $false; [System.Windows.Forms.Application]::Exit() })

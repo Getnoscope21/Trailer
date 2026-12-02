@@ -18,8 +18,11 @@ and shows you the folder.
 - **Right-click on installers:** adds "Find where this installs" to `.exe` and
   `.msi` files. It opens the search window pre-filled with the installer's
   product name.
-- **Recent Installs folder:** creates `C:\Users\<you>\Recent Installs`, with a
-  shortcut to the install folder of each new app (newest 25 kept).
+- **Recent Installs folder and Library:** creates `C:\Users\<you>\Recent Installs`,
+  with a shortcut to the install folder of each new app (newest 25 kept), and
+  adds it as a Library in the Explorer sidebar.
+- **Start with Windows:** setup asks whether to start Trailer at sign-in. You can
+  switch it on or off any time from the tray icon's right-click menu.
 
 ## Install
 
@@ -61,7 +64,7 @@ seconds for new entries.
 
 - Apps that don't register with Windows (portable apps, some games) aren't
   detected.
-- The Recent Installs folder doesn't pin itself to Quick Access yet. Right-click
-  it once and choose "Pin to Quick access".
+- The Library only shows in the sidebar if "Show libraries" is on in File
+  Explorer (View > Navigation pane > Show libraries).
 - The tool is still called "Install Locator" in the tray tooltip and search
   window.
