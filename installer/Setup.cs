@@ -5,6 +5,13 @@ using System.Reflection;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("Trailer Setup")]
+[assembly: AssemblyDescription("Trailer Setup")]
+[assembly: AssemblyCompany("Trailer")]
+[assembly: AssemblyProduct("Trailer")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
+
 // Trailer-Setup.exe: one-click installer. Copies the Trailer scripts to
 // %LOCALAPPDATA%\Programs\Trailer, registers it under Settings > Apps, and
 // starts the tray app.
@@ -14,12 +21,12 @@ using Microsoft.Win32;
 //   /quiet                         no dialogs (for scripts); add /noautostart to skip autostart
 static class Setup
 {
-    const string Version = "0.2.2";
+    const string Version = "0.3.0";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Trailer";
     const string Title = "Trailer Setup";
     const string ShortcutPrefix = "Install folder of ";
     const string MarkerName = ".trailer";
-    static readonly string[] AppFiles = { "InstallLocator.ps1", "Install.ps1", "trailer.ico" };
+    static readonly string[] AppFiles = { "InstallLocator.ps1", "Install.ps1", "trailer.ico", "Trailer.exe" };
     static bool quiet;
 
     [STAThread]

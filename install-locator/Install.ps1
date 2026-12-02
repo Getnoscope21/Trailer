@@ -13,7 +13,9 @@ $ErrorActionPreference = 'Stop'
 
 try {
     $script = Join-Path $PSScriptRoot 'InstallLocator.ps1'
-    $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Install Locator.lnk'
+    $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Trailer.lnk'
+    $legacyStartup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Install Locator.lnk'
+    $launcher = Join-Path $PSScriptRoot 'Trailer.exe'
     $verbName = 'TrailerFindInstall'
     $verbs = "HKCU:\Software\Classes\exefile\shell\$verbName",
              "HKCU:\Software\Classes\Msi.Package\shell\$verbName"
@@ -31,8 +33,16 @@ try {
         }
     }
 
+    # The old startup shortcut name from earlier versions: remove it only if it is ours.
+    function Remove-LegacyStartup {
+        if (-not (Test-Path -LiteralPath $legacyStartup)) { return }
+        $args0 = (New-Object -ComObject WScript.Shell).CreateShortcut($legacyStartup).Arguments
+        if ($args0 -like '*InstallLocator.ps1*') { Remove-Item -LiteralPath $legacyStartup -Force }
+    }
+
     if ($Uninstall) {
         Remove-Item $startup -ErrorAction SilentlyContinue
+        Remove-LegacyStartup
         foreach ($v in $verbs) { Remove-Item $v -Recurse -ErrorAction SilentlyContinue }
         Remove-LegacyVerbs
         # Stop only the tray app that runs THIS copy of the script.
@@ -40,7 +50,7 @@ try {
             Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and
                            $_.CommandLine.IndexOf($script, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Write-Host 'Install Locator removed.'
+        Write-Host 'Trailer removed.'
         return
     }
 
@@ -52,16 +62,23 @@ try {
     if ($NoAutoStart) { $wantAuto = $false }
     elseif (-not $AutoStart) {
         try {
-            $answer = Read-Host 'Start Install Locator automatically when Windows starts? [Y/n]'
+            $answer = Read-Host 'Start Trailer automatically when Windows starts? [Y/n]'
             if ($answer -match '^\s*n') { $wantAuto = $false }
         } catch { }
     }
 
+    Remove-LegacyStartup
     if ($wantAuto) {
         $sh = New-Object -ComObject WScript.Shell
         $lnk = $sh.CreateShortcut($startup)
-        $lnk.TargetPath = $ps
-        $lnk.Arguments = "$base -Mode Tray"
+        if (Test-Path -LiteralPath $launcher) {
+            # Task Manager's Startup tab shows the program's own name, so point at Trailer.exe.
+            $lnk.TargetPath = $launcher
+            $lnk.Arguments = ''
+        } else {
+            $lnk.TargetPath = $ps
+            $lnk.Arguments = "$base -Mode Tray"
+        }
         $lnk.WindowStyle = 7
         $lnk.Save()
     } else {
@@ -82,6 +99,6 @@ try {
     Write-Host 'Right-click any .exe/.msi for "Find where this installs".'
 }
 catch {
-    Write-Error "Install Locator setup failed: $($_.Exception.Message)"
+    Write-Error "Trailer setup failed: $($_.Exception.Message)"
     exit 1
 }
