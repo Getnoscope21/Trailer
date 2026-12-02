@@ -26,20 +26,36 @@ and shows you the folder.
 
 ## Install
 
-Requires Windows 10 or later with Windows PowerShell 5.1 (included). No admin
-rights are needed, and it only changes your own user account.
+Requires Windows 10 or later. No admin rights are needed, and it only changes
+your own user account.
+
+1. Download **Trailer-Setup.exe** from the [latest release](../../releases/latest).
+2. Double-click it and choose whether to start Trailer with Windows.
+
+That's it. The installer copies Trailer to `%LOCALAPPDATA%\Programs\Trailer`,
+adds the right-click entry, lists Trailer under Settings > Apps, and starts the
+tray app.
+
+Windows SmartScreen may warn that the file is from an unknown publisher, because
+the exe isn't code-signed. Choose "More info", then "Run anyway".
+
+To remove it: Settings > Apps > Trailer > Uninstall.
+
+### Without the installer
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install-locator\Install.ps1
-```
-
-This adds a Startup shortcut, adds the right-click entry and starts the tray app.
-
-To remove it:
-
-```powershell
 powershell -ExecutionPolicy Bypass -File install-locator\Install.ps1 -Uninstall
 ```
+
+### Building the installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+This compiles `installer\dist\Trailer-Setup.exe` with the C# compiler that ships
+with Windows, embedding the two scripts from `install-locator\`.
 
 ## Command line
 
