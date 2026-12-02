@@ -53,7 +53,10 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
 This compiles `installer\dist\Trailer-Setup.exe` with the C# compiler that ships
-with Windows, embedding the two scripts from `install-locator\`.
+with Windows, embedding the two scripts and the icon from `install-locator\`.
+
+The icon (a pixel-art wagon carrying a folder) is drawn by
+`installer\make-icon.ps1`, which writes `install-locator\trailer.ico`.
 
 ## Command line
 

@@ -10,7 +10,7 @@ using Microsoft.Win32;
 // starts the tray app. Run with /uninstall to remove it again.
 static class Setup
 {
-    const string Version = "0.2.0";
+    const string Version = "0.2.1";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Trailer";
     const string Title = "Trailer Setup";
 
@@ -54,6 +54,7 @@ static class Setup
         Directory.CreateDirectory(dir);
         Extract("InstallLocator.ps1", dir);
         Extract("Install.ps1", dir);
+        Extract("trailer.ico", dir);
 
         string self = Assembly.GetExecutingAssembly().Location;
         string target = Path.Combine(dir, "Trailer-Setup.exe");

@@ -7,8 +7,10 @@ New-Item -ItemType Directory -Force $out | Out-Null
 
 & $csc /nologo /target:winexe "/out:$out\Trailer-Setup.exe" `
     /reference:System.Windows.Forms.dll `
+    "/win32icon:$src\trailer.ico" `
     "/resource:$src\InstallLocator.ps1,InstallLocator.ps1" `
     "/resource:$src\Install.ps1,Install.ps1" `
+    "/resource:$src\trailer.ico,trailer.ico" `
     "$PSScriptRoot\Setup.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 Write-Host "Built $out\Trailer-Setup.exe"

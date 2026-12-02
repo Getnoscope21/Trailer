@@ -155,6 +155,8 @@ function Show-SearchForm([string]$initial = '') {
     $form.Text = 'Install Locator - where did it install?'
     $form.Size = New-Object System.Drawing.Size(760, 520)
     $form.StartPosition = 'CenterScreen'
+    $formIcon = Join-Path $PSScriptRoot 'trailer.ico'
+    if (Test-Path -LiteralPath $formIcon) { $form.Icon = New-Object System.Drawing.Icon($formIcon) }
     $box = New-Object System.Windows.Forms.TextBox
     $box.Dock = 'Top'
     $box.Font = New-Object System.Drawing.Font('Segoe UI', 11)
@@ -197,7 +199,8 @@ $mutex = New-Object System.Threading.Mutex($true, 'Local\InstallLocatorTray', [r
 if (-not $created) { return }
 
 $notify = New-Object System.Windows.Forms.NotifyIcon
-$notify.Icon = [System.Drawing.SystemIcons]::Information
+$iconFile = Join-Path $PSScriptRoot 'trailer.ico'
+$notify.Icon = if (Test-Path -LiteralPath $iconFile) { New-Object System.Drawing.Icon($iconFile) } else { [System.Drawing.SystemIcons]::Information }
 $notify.Text = 'Install Locator'
 $notify.Visible = $true
 
