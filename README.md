@@ -1,4 +1,4 @@
-<p align="center">
+﻿<p align="center">
   <img src="assets/trailer-icon.png" width="96" alt="Trailer icon: a pixel-art wagon carrying a folder">
 </p>
 
@@ -125,7 +125,8 @@ an app that registered with Windows.
   your Desktop or a `D:` folder, isn't detected.
 - The installer lookup only checks the last 24 hours, and only finds files in
   your Downloads folder, the Desktop, or the Chrome or Edge download folder. The
-  installer must also have a name that matches the app.
+  installer's name or product info must contain the app's name as whole words (so "Notepad" won't match 
+otepadplusplus.exe).
 - The Library only shows in the sidebar if "Show libraries" is on in File
   Explorer (View > Navigation pane > Show libraries).
 - Tested on Windows 10 only.
