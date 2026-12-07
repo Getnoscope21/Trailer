@@ -13,8 +13,10 @@ $ErrorActionPreference = 'Stop'
 
 try {
     $script = Join-Path $PSScriptRoot 'InstallLocator.ps1'
-    $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Trailer.lnk'
-    $legacyStartup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Install Locator.lnk'
+    $startDir = [Environment]::GetFolderPath('Startup')
+    # If Windows has no Startup folder, skip anything that needs it instead of failing.
+    $startup = if ($startDir) { Join-Path $startDir 'Trailer.lnk' } else { $null }
+    $legacyStartup = if ($startDir) { Join-Path $startDir 'Install Locator.lnk' } else { $null }
     $launcher = Join-Path $PSScriptRoot 'Trailer.exe'
     $verbName = 'TrailerFindInstall'
     $verbs = "HKCU:\Software\Classes\exefile\shell\$verbName",
@@ -35,13 +37,13 @@ try {
 
     # The old startup shortcut name from earlier versions: remove it only if it is ours.
     function Remove-LegacyStartup {
-        if (-not (Test-Path -LiteralPath $legacyStartup)) { return }
+        if (-not $legacyStartup -or -not (Test-Path -LiteralPath $legacyStartup)) { return }
         $args0 = (New-Object -ComObject WScript.Shell).CreateShortcut($legacyStartup).Arguments
         if ($args0 -like '*InstallLocator.ps1*') { Remove-Item -LiteralPath $legacyStartup -Force }
     }
 
     if ($Uninstall) {
-        Remove-Item $startup -ErrorAction SilentlyContinue
+        if ($startup) { Remove-Item -LiteralPath $startup -ErrorAction SilentlyContinue }
         Remove-LegacyStartup
         foreach ($v in $verbs) { Remove-Item $v -Recurse -ErrorAction SilentlyContinue }
         Remove-LegacyVerbs
@@ -68,7 +70,7 @@ try {
     }
 
     Remove-LegacyStartup
-    if ($wantAuto) {
+    if ($wantAuto -and $startup) {
         $sh = New-Object -ComObject WScript.Shell
         $lnk = $sh.CreateShortcut($startup)
         if (Test-Path -LiteralPath $launcher) {
@@ -81,8 +83,8 @@ try {
         }
         $lnk.WindowStyle = 7
         $lnk.Save()
-    } else {
-        Remove-Item $startup -ErrorAction SilentlyContinue
+    } elseif ($startup) {
+        Remove-Item -LiteralPath $startup -ErrorAction SilentlyContinue
     }
 
     Remove-LegacyVerbs
@@ -90,7 +92,9 @@ try {
         New-Item $v -Force | Out-Null
         Set-ItemProperty $v -Name '(default)' -Value 'Find where this installs'
         New-Item "$v\command" -Force | Out-Null
-        Set-ItemProperty "$v\command" -Name '(default)' -Value "`"$ps`" $base -Mode Find -Arg `"%1`""
+        # Prefer Trailer.exe: it starts PowerShell with no console window flashing.
+        $verbCmd = if (Test-Path -LiteralPath $launcher) { "`"$launcher`" Find `"%1`"" } else { "`"$ps`" $base -Mode Find -Arg `"%1`"" }
+        Set-ItemProperty "$v\command" -Name '(default)' -Value $verbCmd
     }
 
     Start-Process $ps -ArgumentList "$base -Mode Tray" -WindowStyle Hidden

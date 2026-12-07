@@ -13,9 +13,25 @@ $ErrorActionPreference = 'SilentlyContinue'
 function Get-ExistingDir([string]$p) {
     if (-not $p) { return $null }
     $p = $p.Trim().Trim('"')
+    # Normalise: forward slashes, trailing backslashes and relative paths all
+    # break Explorer, so only accept a clean absolute path.
+    try {
+        if (-not [IO.Path]::IsPathRooted($p)) { return $null }
+        $p = [IO.Path]::GetFullPath($p)
+    } catch { return $null }
+    if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
     if (Test-Path -LiteralPath $p -PathType Container) { return $p }
     if (Test-Path -LiteralPath $p -PathType Leaf) { return [IO.Path]::GetDirectoryName($p) }
     return $null
+}
+
+# Windows' own folders and installer caches are never "where the app is".
+function Test-SystemDir([string]$d) {
+    if (-not $d) { return $false }
+    foreach ($root in $env:SystemRoot, (Join-Path $env:ProgramData 'Package Cache')) {
+        if ($root -and ($d -ieq $root -or $d.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase))) { return $true }
+    }
+    return $false
 }
 
 function Resolve-Location($p) {
@@ -24,16 +40,21 @@ function Resolve-Location($p) {
     if ($p.DisplayIcon) {
         $icon = ($p.DisplayIcon -replace ',-?\d+$', '').Trim().Trim('"')
         $d = Get-ExistingDir $icon
-        if ($d) { return $d }
+        if ($d -and -not (Test-SystemDir $d)) { return $d }
     }
     if ($p.UninstallString) {
         $u = $p.UninstallString.Trim()
+        $d = $null
         if ($u -match '^"([^"]+)"') { $d = Get-ExistingDir $Matches[1] }
         elseif ($u -match '^(.+?\.exe)') { $d = Get-ExistingDir $Matches[1] }
-        if ($d) { return $d }
+        if ($d -and -not (Test-SystemDir $d)) { return $d }
     }
     return $null
 }
+
+# Locations already worked out this session, so the 10-second timer doesn't
+# hit the disk for every installed app each time.
+$script:locCache = @{}
 
 function Get-InstalledApps([switch]$Quick) {
     # -Quick reads only the registry (cheap enough to run on a timer).
@@ -42,8 +63,17 @@ function Get-InstalledApps([switch]$Quick) {
             'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
     $apps = @{}
     foreach ($p in (Get-ItemProperty $keys)) {
-        if (-not $p.DisplayName) { continue }
-        $apps[$p.DisplayName] = [pscustomobject]@{ Name = $p.DisplayName; Location = (Resolve-Location $p) }
+        if (-not $p.DisplayName -or $p.SystemComponent -eq 1) { continue }
+        $loc = $null
+        if ($Quick -and $script:locCache.ContainsKey($p.DisplayName) -and $script:locCache[$p.DisplayName]) {
+            $loc = $script:locCache[$p.DisplayName]
+        } else {
+            $loc = Resolve-Location $p
+            if ($Quick) { $script:locCache[$p.DisplayName] = $loc }
+        }
+        # Two entries with the same name: keep the one that has a folder.
+        if ($apps.ContainsKey($p.DisplayName) -and $apps[$p.DisplayName].Location -and -not $loc) { continue }
+        $apps[$p.DisplayName] = [pscustomobject]@{ Name = $p.DisplayName; Location = $loc }
     }
     if (-not $Quick) {
         # Fallback: apps that only have a Start Menu shortcut
@@ -61,16 +91,24 @@ function Get-InstalledApps([switch]$Quick) {
 }
 
 function Open-Location($loc) {
-    if ($loc) { Start-Process explorer.exe -ArgumentList "`"$loc`"" }
+    if (-not $loc -or -not (Test-Path -LiteralPath $loc)) { return }
+    # A quoted drive root ("C:\") would swallow the closing quote, so leave it bare.
+    if ($loc -match '^[A-Za-z]:\\$') { Start-Process explorer.exe -ArgumentList $loc }
+    else { Start-Process explorer.exe -ArgumentList "`"$loc`"" }
 }
 
 function Get-SearchTermFromInstaller([string]$path) {
     $vi = (Get-Item -LiteralPath $path).VersionInfo
+    $file = [IO.Path]::GetFileNameWithoutExtension($path)
     $term = $vi.ProductName
-    if (-not $term) { $term = $vi.FileDescription }
-    if (-not $term) { $term = [IO.Path]::GetFileNameWithoutExtension($path) }
-    $term = $term -replace '(?i)\b(setup|installer|install|x64|x86|win\d*|\d+(\.\d+)*)\b', ''
-    ($term -replace '[-_.]+', ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($term)) { $term = $vi.FileDescription }
+    if ([string]::IsNullOrWhiteSpace($term)) { $term = $file }
+    # Underscores count as word characters, so turn separators into spaces first.
+    $clean = ($term -replace '[-_.]+', ' ')
+    $clean = ($clean -replace '(?i)\b(setup|installer|install|x64|x86|amd64|arm64|64bit|32bit|win\d*|\d+(\.\d+)*)\b', '') -replace '\s+', ' '
+    $clean = $clean.Trim()
+    if (-not $clean) { $clean = ($file -replace '[-_.]+', ' ').Trim() }
+    $clean
 }
 
 # ---- Finding the installer an app came from ----
@@ -83,26 +121,26 @@ function Get-InstallerDirs {
     $dirs = New-Object System.Collections.ArrayList
     $dl = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').'{374DE290-123F-4565-9164-39C4925E467B}'
     if ($dl) { [void]$dirs.Add([Environment]::ExpandEnvironmentVariables($dl)) }
+    [void]$dirs.Add((Join-Path $env:USERPROFILE 'Downloads'))
     [void]$dirs.Add([Environment]::GetFolderPath('Desktop'))
     foreach ($prefs in "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Preferences",
                        "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Preferences") {
         try {
             if (-not (Test-Path -LiteralPath $prefs)) { continue }
-            $fs = New-Object IO.FileStream($prefs, 'Open', 'Read', 'ReadWrite')
-            $text = (New-Object IO.StreamReader($fs)).ReadToEnd()
-            $fs.Close()
+            $fs = New-Object IO.FileStream($prefs, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $text = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Close() }
             if ($text -match '"download"\s*:\s*\{[^{}]*?"default_directory"\s*:\s*"((?:[^"\\]|\\.)*)"') {
                 [void]$dirs.Add([regex]::Unescape($Matches[1]))
             }
         } catch { }
     }
-    @($dirs | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
+    @($dirs | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Sort-Object -Unique)
 }
 
 $StopWords = 'setup', 'installer', 'install', 'beta', 'alpha', 'preview', 'app', 'the', 'version', 'edition', 'x64', 'x86', 'win', 'windows', 'for', 'and'
 
 function Get-NameTokens([string]$s) {
-    @(($s.ToLower() -split '[^a-z0-9]+') | Where-Object { $_.Length -ge 2 -and $_ -notmatch '^\d+$' -and $StopWords -notcontains $_ })
+    @(($s.ToLower() -split '[^\p{L}\p{Nd}]+') | Where-Object { $_.Length -ge 2 -and $_ -notmatch '^\d+$' -and $StopWords -notcontains $_ })
 }
 
 # Returns the path of the recently downloaded installer that matches an app's
@@ -118,11 +156,14 @@ function Find-Installer([string]$appName, [int]$Hours = 24) {
         $files = Get-ChildItem -LiteralPath $dir -File -Force |
             Where-Object { $_.Extension -match '^\.(exe|msi|msix|msixbundle|appx)$' -and $_.LastWriteTime -ge $since }
         foreach ($f in $files) {
+            # Skip OneDrive "online-only" placeholders: reading them would download the file.
+            if ([int]$f.Attributes -band 0x400000) { continue }
             $vi = $f.VersionInfo
-            $hay = (" $($f.BaseName) $($vi.ProductName) $($vi.FileDescription) $($vi.CompanyName)").ToLower() -replace '[^a-z0-9]+', ' '
+            # Whole words only (the company name is left out: "Microsoft" matches too much).
+            $hay = (" $($f.BaseName) $($vi.ProductName) $($vi.FileDescription) ").ToLower() -replace '[^\p{L}\p{Nd}]+', ' '
             $hit = $false
             for ($i = 0; $i -lt $tokens.Count; $i++) {
-                if ($hay.Contains(" $($tokens[$i])") -and ($i -eq 0 -or $tokens[$i].Length -ge 5)) { $hit = $true; break }
+                if ($hay.Contains(" $($tokens[$i]) ") -and ($i -eq 0 -or $tokens[$i].Length -ge 5)) { $hit = $true; break }
             }
             if ($hit -and (-not $best -or $f.LastWriteTime -gt $best.LastWriteTime)) { $best = $f }
         }
@@ -160,6 +201,10 @@ function Get-FolderSnapshot {
 function Invoke-FolderScan($apps, [double]$settleSeconds) {
     $snap = Get-FolderSnapshot
     if ($null -eq $script:knownFolders) { $script:knownFolders = $snap; return @() }
+    # Forget folders that were deleted, so a reinstall to the same path is noticed.
+    foreach ($path in @($script:knownFolders.Keys)) {
+        if (-not $snap.ContainsKey($path)) { $script:knownFolders.Remove($path); $script:pendingFolders.Remove($path) }
+    }
     foreach ($path in $snap.Keys) {
         if (-not $script:knownFolders.ContainsKey($path)) {
             $script:knownFolders[$path] = $true
@@ -169,10 +214,10 @@ function Invoke-FolderScan($apps, [double]$settleSeconds) {
     $found = @()
     foreach ($path in @($script:pendingFolders.Keys)) {
         if (((Get-Date) - $script:pendingFolders[$path]).TotalSeconds -lt $settleSeconds) { continue }
-        $script:pendingFolders.Remove($path)
-        if (-not (Test-Path -LiteralPath $path)) { continue }
+        # A folder that is still empty stays pending: a slow installer may fill it later.
         if (-not (Get-ChildItem -LiteralPath $path -Force | Select-Object -First 1)) { continue }
-        $covered = @($apps | Where-Object { $_.Location -and ($_.Location -eq $path -or $_.Location.StartsWith($path + '\')) })
+        $script:pendingFolders.Remove($path)
+        $covered = @($apps | Where-Object { $_.Location -and ($_.Location -ieq $path -or $_.Location.StartsWith($path + '\', [StringComparison]::OrdinalIgnoreCase)) })
         if ($covered.Count -gt 0) { continue }
         $found += [pscustomobject]@{ Name = (Split-Path -Leaf $path); Location = $path; Portable = $true }
     }
@@ -190,7 +235,7 @@ function Test-OurShortcutsOnly([string]$dir) {
     if ($items.Count -eq 0) { return $true }
     $sh = New-Object -ComObject WScript.Shell
     foreach ($i in $items) {
-        if ($i.Name -eq $MarkerName) { continue }
+        if ($i.Name -eq $MarkerName -or $i.Name -eq 'desktop.ini') { continue }
         if ($i.Extension -ne '.lnk' -or -not $sh.CreateShortcut($i.FullName).Description.StartsWith($ShortcutPrefix)) { return $false }
     }
     return $true
@@ -253,7 +298,7 @@ $StartupDir = [Environment]::GetFolderPath('Startup')
 $StartupLink = Join-Path $StartupDir 'Trailer.lnk'
 $LegacyStartupLink = Join-Path $StartupDir 'Install Locator.lnk'
 
-function Get-AutoStart { (Test-Path -LiteralPath $StartupLink) -or (Test-Path -LiteralPath $LegacyStartupLink) }
+function Get-AutoStart { Test-Path -LiteralPath $StartupLink }
 
 function Set-AutoStart([bool]$on) {
     $sh = New-Object -ComObject WScript.Shell
@@ -278,9 +323,17 @@ function Set-AutoStart([bool]$on) {
 
 function Add-RecentShortcut($app, [string]$installer) {
     if (-not $app.Location) { return }
-    $name = ($app.Name -replace '[\\/:*?"<>|]', '_').Trim()
+    $name = ($app.Name -replace '[\\/:*?"<>|\x00-\x1f]', '_').Trim(' .')
+    if ($name.Length -gt 100) { $name = $name.Substring(0, 100).Trim(' .') }
+    if (-not $name) { $name = 'App' }
+    if (-not (Test-Path -LiteralPath $RecentDir)) { Initialize-RecentFolder }
     $sh = New-Object -ComObject WScript.Shell
-    $lnk = $sh.CreateShortcut((Join-Path $RecentDir "$name.lnk"))
+    $file = Join-Path $RecentDir "$name.lnk"
+    # Never overwrite a shortcut that isn't ours.
+    if ((Test-Path -LiteralPath $file) -and -not $sh.CreateShortcut($file).Description.StartsWith($ShortcutPrefix)) {
+        $file = Join-Path $RecentDir "$name (Trailer).lnk"
+    }
+    $lnk = $sh.CreateShortcut($file)
     $lnk.TargetPath = $app.Location
     $desc = "$ShortcutPrefix$($app.Name)"
     if ($installer) { $desc += " | Installer: $installer" }
@@ -294,13 +347,13 @@ function Add-RecentShortcut($app, [string]$installer) {
 
 if ($Mode -eq 'Setup') {
     Initialize-RecentFolder
-    if ($Arg) { Get-InstalledApps | Where-Object { $_.Name -like "*$Arg*" } | ForEach-Object { Add-RecentShortcut $_ } }
-    Get-ChildItem $RecentDir | Select-Object Name | Out-String
+    if ($Arg) { Get-InstalledApps | Where-Object { $_.Name.IndexOf($Arg, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Add-RecentShortcut $_ } }
+    Get-ChildItem -LiteralPath $RecentDir | Select-Object Name | Out-String
     return
 }
 
 if ($Mode -eq 'List') {
-    Get-InstalledApps | Where-Object { $_.Name -like "*$Arg*" } | Format-Table -AutoSize -Wrap
+    Get-InstalledApps | Where-Object { $_.Name.IndexOf($Arg, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Format-Table -AutoSize -Wrap
     return
 }
 
@@ -343,7 +396,15 @@ function Get-DemoApps {
     ) | ForEach-Object { [pscustomobject]@{ Name = $_[0]; Location = $_[1] } }
 }
 
+$script:searchOpen = $false
 function Show-SearchForm([string]$initial = '') {
+    # One search window at a time (a second one would share and corrupt the result list).
+    if ($script:searchOpen) { return }
+    $script:searchOpen = $true
+    try { Show-SearchFormCore $initial } finally { $script:searchOpen = $false }
+}
+
+function Show-SearchFormCore([string]$initial = '') {
     $all = if ($env:TRAILER_DEMO) { @(Get-DemoApps) } else { @(Get-InstalledApps) }
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'Trailer - where did it install?'
@@ -357,6 +418,9 @@ function Show-SearchForm([string]$initial = '') {
     $list = New-Object System.Windows.Forms.ListBox
     $list.Dock = 'Fill'
     $list.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $list.HorizontalScrollbar = $true
+    $form.KeyPreview = $true
+    $form.Add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $form.Close() } })
     $hint = New-Object System.Windows.Forms.Label
     $hint.Dock = 'Bottom'
     $hint.Text = 'Double-click (or Enter) to open the folder. Apps with no known folder are listed as "(unknown)".'
@@ -364,12 +428,17 @@ function Show-SearchForm([string]$initial = '') {
     $script:shown = @()
     $refresh = {
         $q = $box.Text.Trim()
-        $script:shown = @($all | Where-Object { -not $q -or $_.Name -like "*$q*" -or $_.Location -like "*$q*" })
+        # Plain text match (not wildcards), so "[" or "?" in the box are just characters.
+        $script:shown = @($all | Where-Object {
+            -not $q -or $_.Name.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            ($_.Location -and $_.Location.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
+        $list.BeginUpdate()
         $list.Items.Clear()
         foreach ($a in $script:shown) {
             $loc = if ($a.Location) { $a.Location } else { '(unknown)' }
             [void]$list.Items.Add("$($a.Name)   -   $loc")
         }
+        $list.EndUpdate()
     }
     $open = {
         if ($list.SelectedIndex -ge 0) { Open-Location $script:shown[$list.SelectedIndex].Location }
@@ -377,7 +446,7 @@ function Show-SearchForm([string]$initial = '') {
     $box.Add_TextChanged($refresh)
     $list.Add_DoubleClick($open)
     $list.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { & $open } })
-    $box.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { if ($list.Items.Count -gt 0 -and $list.SelectedIndex -lt 0) { $list.SelectedIndex = 0 }; & $open } })
+    $box.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { $_.SuppressKeyPress = $true; if ($list.Items.Count -gt 0 -and $list.SelectedIndex -lt 0) { $list.SelectedIndex = 0 }; & $open } })
     $box.Text = $initial
     & $refresh
     $form.Add_Shown({
@@ -394,6 +463,7 @@ function Show-SearchForm([string]$initial = '') {
         }
     })
     [void]$form.ShowDialog()
+    $form.Dispose()
 }
 
 if ($Mode -eq 'Search') { Show-SearchForm $Arg; return }
@@ -415,6 +485,7 @@ $SettleSeconds = if ($env:TRAILER_SETTLE_SECONDS) { [double]$env:TRAILER_SETTLE_
 $script:recent = New-Object System.Collections.ArrayList
 $script:lastLoc = $null
 $script:known = @{}
+$script:waits = @{}
 foreach ($a in (Get-InstalledApps -Quick)) { $script:known[$a.Name] = $true }
 [void](Invoke-FolderScan @() $SettleSeconds)   # baseline: what is already installed
 
@@ -438,12 +509,12 @@ $miExit.Add_Click({ $notify.Visible = $false; [System.Windows.Forms.Application]
 $notify.Add_BalloonTipClicked({ Open-Location $script:lastLoc })
 
 function Show-Install($a) {
-    $script:lastLoc = $a.Location
+    if ($a.Location) { $script:lastLoc = $a.Location }
     $installer = Find-Installer $a.Name
     $loc = if ($a.Location) { $a.Location } else { 'location unknown - use Search' }
     $text = "$loc"
     if ($installer) { $text += "`nInstaller: $installer" }
-    $text += "`nClick to open the folder."
+    if ($a.Location) { $text += "`nClick to open the folder." }
     $notify.BalloonTipTitle = if ($a.Portable) { "New app folder: $($a.Name)" } else { "Installed: $($a.Name)" }
     $notify.BalloonTipText = $text.Substring(0, [Math]::Min(250, $text.Length))
     $notify.ShowBalloonTip(10000)
@@ -451,7 +522,7 @@ function Show-Install($a) {
     [void]$script:recent.Insert(0, @{ App = $a; Installer = $installer })
     $miRecent.DropDownItems.Clear()
     foreach ($r in ($script:recent | Select-Object -First 10)) {
-        $item = $miRecent.DropDownItems.Add("$($r.App.Name)")
+        $item = $miRecent.DropDownItems.Add(("$($r.App.Name)" -replace '&', '&&'))
         $item.Tag = $r.App.Location
         if ($r.Installer) { $item.ToolTipText = "Installer: $($r.Installer)" }
         $item.Add_Click({ param($s, $e) Open-Location $s.Tag })
@@ -464,9 +535,22 @@ $timer.Add_Tick({
     # An exception escaping a WinForms handler would close the tray, so catch everything.
     try {
         $apps = @(Get-InstalledApps -Quick)
+        # Forget apps that were uninstalled, so reinstalling one is noticed again.
+        if ($apps.Count -gt 0) {
+            $names = @{}; foreach ($a in $apps) { $names[$a.Name] = $true }
+            foreach ($n in @($script:known.Keys)) { if (-not $names.ContainsKey($n)) { $script:known.Remove($n); $script:locCache.Remove($n); $script:waits.Remove($n) } }
+        }
         $new = @()
         foreach ($a in $apps) {
-            if (-not $script:known.ContainsKey($a.Name)) { $script:known[$a.Name] = $true; $new += $a }
+            if ($script:known.ContainsKey($a.Name)) { continue }
+            # Installers often register the app before its files exist: give a
+            # folder-less app a few ticks (~30 s) to show up before announcing it.
+            if (-not $a.Location) {
+                $script:waits[$a.Name] = 1 + [int]$script:waits[$a.Name]
+                if ($script:waits[$a.Name] -lt 3) { continue }
+            }
+            $script:known[$a.Name] = $true
+            $new += $a
         }
         $new += @(Invoke-FolderScan $apps $SettleSeconds)
         foreach ($a in $new) { Show-Install $a }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -9,8 +9,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Trailer Setup")]
 [assembly: AssemblyCompany("Trailer")]
 [assembly: AssemblyProduct("Trailer")]
-[assembly: AssemblyVersion("0.3.0.0")]
-[assembly: AssemblyFileVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.3.1.0")]
+[assembly: AssemblyFileVersion("0.3.1.0")]
 
 // Trailer-Setup.exe: one-click installer. Copies the Trailer scripts to
 // %LOCALAPPDATA%\Programs\Trailer, registers it under Settings > Apps, and
@@ -21,7 +21,7 @@ using Microsoft.Win32;
 //   /quiet                         no dialogs (for scripts); add /noautostart to skip autostart
 static class Setup
 {
-    const string Version = "0.3.0";
+    const string Version = "0.3.1";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Trailer";
     const string Title = "Trailer Setup";
     const string ShortcutPrefix = "Install folder of ";
@@ -86,7 +86,12 @@ static class Setup
         string target = Path.Combine(dir, "Trailer-Setup.exe");
         if (!string.Equals(Path.GetFullPath(self), Path.GetFullPath(target),
                 StringComparison.OrdinalIgnoreCase))
-            File.Copy(self, target, true);
+        {
+            // Stream copy (not File.Copy) so the "downloaded from the internet" mark
+            // isn't carried over to the installed uninstaller.
+            using (FileStream src = File.OpenRead(self))
+            using (FileStream dst = File.Create(target)) src.CopyTo(dst);
+        }
 
         Register(dir, target);
         int code = RunPs(dir, autoStart ? "-AutoStart" : "-NoAutoStart");
@@ -119,24 +124,32 @@ static class Setup
         Registry.CurrentUser.DeleteSubKey(UninstallKey, false);
 
         // Delete only the files Trailer installed, then the folder if it is empty.
-        if (dir.EndsWith(@"\Programs\Trailer", StringComparison.OrdinalIgnoreCase) &&
-            Directory.Exists(dir))
+        bool selfDelete = dir.EndsWith(@"\Programs\Trailer", StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(dir);
+        if (selfDelete)
         {
             foreach (string f in AppFiles)
             {
                 try { File.Delete(Path.Combine(dir, f)); } catch { }
             }
-            // The running exe can't delete itself, so a short delayed command removes it.
+        }
+
+        // Tell the user first: the self-delete below is timed, and a dialog left
+        // open would keep this exe locked past it.
+        Show("Trailer has been removed.", MessageBoxIcon.Information);
+
+        if (selfDelete)
+        {
+            // The running exe can't delete itself, so a short delayed command removes it
+            // (retrying in case it is still shutting down).
             // "rmdir" without /s refuses to remove a folder that still has anything in it.
             string exe = Path.Combine(dir, "Trailer-Setup.exe");
             ProcessStartInfo psi = new ProcessStartInfo("cmd.exe",
-                "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + exe + "\" & rmdir \"" + dir + "\"");
+                "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + exe + "\" || (ping 127.0.0.1 -n 4 >nul & del /f /q \"" + exe + "\") & rmdir \"" + dir + "\"");
             psi.CreateNoWindow = true;
             psi.UseShellExecute = false;
             Process.Start(psi);
         }
-
-        Show("Trailer has been removed.", MessageBoxIcon.Information);
         return 0;
     }
 
@@ -159,17 +172,38 @@ static class Setup
                     try { File.Delete(f); } catch { }
                 }
             }
-            try { File.SetAttributes(marker, FileAttributes.Normal); File.Delete(marker); } catch { }
+            // Explorer may have added a desktop.ini; it is not the user's data.
             try
             {
-                Directory.Delete(folder, false); // throws if anything else is inside
+                string ini = Path.Combine(folder, "desktop.ini");
+                if (File.Exists(ini)) { File.SetAttributes(ini, FileAttributes.Normal); File.Delete(ini); }
+            }
+            catch { }
+            // Anything else left in the folder is the user's: leave it, the marker and the folder.
+            try
+            {
+                string[] left = Directory.GetFileSystemEntries(folder);
+                if (left.Length > 1 || (left.Length == 1 &&
+                    !string.Equals(Path.GetFileName(left[0]), MarkerName, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                File.SetAttributes(marker, FileAttributes.Normal); File.Delete(marker);
+                Directory.Delete(folder, false);
+            }
+            catch { continue; }
+            try
+            {
                 string lib = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     @"Microsoft\Windows\Libraries\Recent Installs.library-ms");
-                // Only remove the Library if it points at the folder we just removed.
-                if (File.Exists(lib) &&
-                    File.ReadAllText(lib).IndexOf(folder, StringComparison.OrdinalIgnoreCase) >= 0)
-                    File.Delete(lib);
+                // Only remove the Library if it points at the folder we just removed
+                // (the file stores the path XML-escaped).
+                if (File.Exists(lib))
+                {
+                    string xml = File.ReadAllText(lib);
+                    if (xml.IndexOf(folder, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        xml.IndexOf(System.Security.SecurityElement.Escape(folder), StringComparison.OrdinalIgnoreCase) >= 0)
+                        File.Delete(lib);
+                }
             }
             catch { }
         }
